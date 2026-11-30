@@ -1,0 +1,1028 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  ChevronUp,
+  Info,
+  ShieldAlert,
+  X,
+  Zap,
+} from 'lucide-react';
+import type {
+  CreateMockRuleInput,
+  CreateProfileInput,
+  CreateViewportInput,
+  MockHttpMethod,
+  MockRule,
+  NetworkEntry,
+  ViewportPresetId,
+  ViewportState,
+} from '@shared/types';
+import { useNavEasy } from './hooks/useNavEasy';
+import { useRemoteAccess } from './hooks/useRemoteAccess';
+import { InspectorPanel, type InspectorTabId } from './components/InspectorPanel';
+import {
+  CustomViewportModal,
+  ImportMocksModal,
+  MockRuleModal,
+  NewProfileModal,
+  ReplayModal,
+  WebAppsModal,
+} from './components/Modals';
+import { OverlayProvider } from './components/OverlayContext';
+import {
+  RemoteAccessModal,
+  RemoteViewerOverlay,
+} from './components/RemoteAccessModal';
+import { TabBar } from './components/TabBar';
+import { TopBar } from './components/TopBar';
+import {
+  ViewportStage,
+  type StageZoomMode,
+} from './components/ViewportStage';
+
+const ALLOWED_MOCK_METHODS = new Set<MockHttpMethod>([
+  'ALL',
+  'GET',
+  'POST',
+  'PUT',
+  'PATCH',
+  'DELETE',
+  'HEAD',
+  'OPTIONS',
+]);
+
+const LAYOUT_STORAGE_KEY = 'naveasy:inspector-layout:v2.1';
+
+interface SavedInspectorLayout {
+  open: boolean;
+  dock: 'bottom' | 'right';
+  bottomSize: number;
+  rightSize: number;
+  tab: InspectorTabId;
+}
+
+const VALID_TABS = new Set<InspectorTabId>([
+  'network',
+  'console',
+  'security',
+  'proxy-mock',
+  'storage',
+  'sessions',
+]);
+
+function loadSavedLayout(): SavedInspectorLayout {
+  const defaults: SavedInspectorLayout = {
+    open: false,
+    dock: 'right',
+    bottomSize: 220,
+    rightSize: 440,
+    tab: 'network',
+  };
+  try {
+    const raw = window.localStorage.getItem(LAYOUT_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<SavedInspectorLayout>;
+    return {
+      open: typeof parsed.open === 'boolean' ? parsed.open : defaults.open,
+      dock: parsed.dock === 'bottom' ? 'bottom' : 'right',
+      bottomSize:
+        typeof parsed.bottomSize === 'number' &&
+        parsed.bottomSize >= 180 &&
+        parsed.bottomSize <= 900
+          ? parsed.bottomSize
+          : defaults.bottomSize,
+      rightSize:
+        typeof parsed.rightSize === 'number' &&
+        parsed.rightSize >= 340 &&
+        parsed.rightSize <= 1100
+          ? parsed.rightSize
+          : defaults.rightSize,
+      tab: parsed.tab && VALID_TABS.has(parsed.tab) ? parsed.tab : defaults.tab,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export const App: React.FC = () => {
+  const nav = useNavEasy();
+  const remote = useRemoteAccess({
+    isElectronBridge: nav.isElectronBridge,
+    onNotice: nav.pushNotice,
+  });
+  const initialLayout = useMemo(() => loadSavedLayout(), []);
+
+  // Inspector panel state (persisted to localStorage)
+  const [inspectorOpen, setInspectorOpen] = useState(initialLayout.open);
+  const [inspectorDock, setInspectorDock] = useState<'bottom' | 'right'>(
+    initialLayout.dock,
+  );
+  const [inspectorBottomSize, setInspectorBottomSize] = useState(
+    initialLayout.bottomSize,
+  );
+  const [inspectorRightSize, setInspectorRightSize] = useState(
+    initialLayout.rightSize,
+  );
+  const [inspectorTab, setInspectorTab] = useState<InspectorTabId>(
+    initialLayout.tab,
+  );
+  const [securityFocusViewportId, setSecurityFocusViewportId] = useState<
+    string | null
+  >(null);
+
+  // Track live window dimensions so Inspector never starves the viewport stage on HiDPI displays
+  const [winSize, setWinSize] = useState(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    height: typeof window !== 'undefined' ? window.innerHeight : 720,
+  }));
+
+  useEffect(() => {
+    const onResize = () => {
+      setWinSize({ width: window.innerWidth, height: window.innerHeight });
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // Stage zoom state ('auto' | numeric factor 0.25..2)
+  const [stageZoom, setStageZoom] = useState<StageZoomMode>('auto');
+  const [focusUrlTrigger, setFocusUrlTrigger] = useState(0);
+  // Collapsible top chrome (Focus / Cinema mode) toggled by discreet arrow handle or Ctrl+Shift+H
+  const [chromeCollapsed, setChromeCollapsed] = useState(false);
+  const [chromeAnimating, setChromeAnimating] = useState(false);
+  const chromeAnimTimerRef = useRef<number | null>(null);
+
+  const setChromeCollapsedAnimated = useCallback(
+    (nextOrUpdater: boolean | ((prev: boolean) => boolean)) => {
+      setChromeCollapsed((prev) => {
+        const next =
+          typeof nextOrUpdater === 'function'
+            ? nextOrUpdater(prev)
+            : nextOrUpdater;
+        if (next === prev) return prev;
+        setChromeAnimating(true);
+        if (chromeAnimTimerRef.current !== null) {
+          window.clearTimeout(chromeAnimTimerRef.current);
+        }
+        chromeAnimTimerRef.current = window.setTimeout(() => {
+          chromeAnimTimerRef.current = null;
+          setChromeAnimating(false);
+        }, 260);
+        return next;
+      });
+    },
+    [],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (chromeAnimTimerRef.current !== null) {
+        window.clearTimeout(chromeAnimTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Modal states (all wired to setOverlayOpen so WebContentsViews suspend safely)
+  const [newProfileModalOpen, setNewProfileModalOpen] = useState(false);
+  const [customViewportModalOpen, setCustomViewportModalOpen] = useState(false);
+  const [editingViewport, setEditingViewport] = useState<ViewportState | null>(
+    null,
+  );
+  const [mockModalOpen, setMockModalOpen] = useState(false);
+  const [editingMockRule, setEditingMockRule] = useState<MockRule | null>(null);
+  const [prefillMockRule, setPrefillMockRule] =
+    useState<Partial<CreateMockRuleInput> | null>(null);
+  const [replayEntry, setReplayEntry] = useState<NetworkEntry | null>(null);
+  const [importMocksModalOpen, setImportMocksModalOpen] = useState(false);
+  const [webAppsModalTab, setWebAppsModalTab] = useState<
+    'install' | 'list' | null
+  >(null);
+  const [remoteModalOpen, setRemoteModalOpen] = useState(false);
+
+  // Suspend native WebContentsViews whenever the full-screen remote viewer is open
+  useEffect(() => {
+    nav.setOverlayOpen('remote-viewer', Boolean(remote.viewerSession));
+    return () => {
+      nav.setOverlayOpen('remote-viewer', false);
+    };
+  }, [nav.setOverlayOpen, remote.viewerSession]);
+
+  // Persist Inspector layout
+  useEffect(() => {
+    try {
+      const payload: SavedInspectorLayout = {
+        open: inspectorOpen,
+        dock: inspectorDock,
+        bottomSize: inspectorBottomSize,
+        rightSize: inspectorRightSize,
+        tab: inspectorTab,
+      };
+      window.localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [
+    inspectorOpen,
+    inspectorDock,
+    inspectorBottomSize,
+    inspectorRightSize,
+    inspectorTab,
+  ]);
+
+  // Handle renderer-owned keyboard shortcuts forwarded from main process (even when a WebContentsView had focus!)
+  // Note: 'reload', 'back', 'forward', and 'toggle-devtools' are already executed directly in main process.
+  useEffect(() => {
+    if (!nav.lastShortcut) return;
+    const { action } = nav.lastShortcut;
+    switch (action) {
+      case 'focus-url':
+        setChromeCollapsedAnimated(false);
+        setFocusUrlTrigger((n) => n + 1);
+        break;
+      case 'new-tab':
+        setChromeCollapsedAnimated(false);
+        break;
+      case 'toggle-chrome':
+        setChromeCollapsedAnimated((prev) => !prev);
+        break;
+      case 'toggle-inspector':
+        setInspectorOpen((prev) => !prev);
+        break;
+      case 'zoom-in':
+        setStageZoom((prev) => {
+          const base = typeof prev === 'number' ? prev : 1;
+          return Number(Math.min(2, base + 0.1).toFixed(2));
+        });
+        break;
+      case 'zoom-out':
+        setStageZoom((prev) => {
+          const base = typeof prev === 'number' ? prev : 1;
+          return Number(Math.max(0.25, base - 0.1).toFixed(2));
+        });
+        break;
+      case 'zoom-reset':
+        setStageZoom('auto');
+        break;
+      default:
+        break;
+    }
+  }, [nav.lastShortcut]);
+
+  // Modal open/close helpers
+  const openNewProfileModal = useCallback(() => {
+    nav.setOverlayOpen('modal-new-profile', true);
+    setNewProfileModalOpen(true);
+  }, [nav]);
+
+  const closeNewProfileModal = useCallback(() => {
+    setNewProfileModalOpen(false);
+    nav.setOverlayOpen('modal-new-profile', false);
+  }, [nav]);
+
+  const openCustomViewportModal = useCallback(() => {
+    setEditingViewport(null);
+    nav.setOverlayOpen('modal-custom-viewport', true);
+    setCustomViewportModalOpen(true);
+  }, [nav]);
+
+  const openEditViewportModal = useCallback(
+    (vp: ViewportState) => {
+      setEditingViewport(vp);
+      nav.setOverlayOpen('modal-custom-viewport', true);
+      setCustomViewportModalOpen(true);
+    },
+    [nav],
+  );
+
+  const closeCustomViewportModal = useCallback(() => {
+    setCustomViewportModalOpen(false);
+    setEditingViewport(null);
+    nav.setOverlayOpen('modal-custom-viewport', false);
+  }, [nav]);
+
+  const openNewMockModal = useCallback(() => {
+    setEditingMockRule(null);
+    setPrefillMockRule(null);
+    nav.setOverlayOpen('modal-mock-rule', true);
+    setMockModalOpen(true);
+  }, [nav]);
+
+  const openEditMockModal = useCallback(
+    (rule: MockRule) => {
+      setPrefillMockRule(null);
+      setEditingMockRule(rule);
+      nav.setOverlayOpen('modal-mock-rule', true);
+      setMockModalOpen(true);
+    },
+    [nav],
+  );
+
+  const openMockFromNetworkEntry = useCallback(
+    (entry: NetworkEntry) => {
+      let pathPattern = entry.url;
+      let ruleName = `Mock ${entry.method}`;
+      try {
+        const parsed = new URL(entry.url);
+        pathPattern = `${parsed.pathname}${parsed.search}`;
+        ruleName = `Mock ${entry.method} ${parsed.pathname.slice(0, 48)}`;
+      } catch {
+        // Keep full url
+      }
+      const upperMethod = entry.method.toUpperCase() as MockHttpMethod;
+      setEditingMockRule(null);
+      setPrefillMockRule({
+        name: ruleName,
+        enabled: true,
+        autoCors: true,
+        matchType: 'substring',
+        urlPattern: pathPattern,
+        method: ALLOWED_MOCK_METHODS.has(upperMethod) ? upperMethod : 'ALL',
+        statusCode: entry.status ?? 200,
+        delayMs: 0,
+        responseHeaders: [
+          {
+            name: 'Content-Type',
+            value: entry.mimeType || 'application/json; charset=utf-8',
+          },
+        ],
+        responseBody: entry.responseBodyPreview ?? '{\n  "mocked": true\n}',
+      });
+      nav.setOverlayOpen('modal-mock-rule', true);
+      setMockModalOpen(true);
+    },
+    [nav],
+  );
+
+  const closeMockModal = useCallback(() => {
+    setMockModalOpen(false);
+    setEditingMockRule(null);
+    setPrefillMockRule(null);
+    nav.setOverlayOpen('modal-mock-rule', false);
+  }, [nav]);
+
+  const openReplayModal = useCallback(
+    (entry: NetworkEntry) => {
+      nav.setOverlayOpen('modal-replay', true);
+      setReplayEntry(entry);
+    },
+    [nav],
+  );
+
+  const closeReplayModal = useCallback(() => {
+    setReplayEntry(null);
+    nav.setOverlayOpen('modal-replay', false);
+  }, [nav]);
+
+  const openImportMocksModal = useCallback(() => {
+    nav.setOverlayOpen('modal-import-mocks', true);
+    setImportMocksModalOpen(true);
+  }, [nav]);
+
+  const closeImportMocksModal = useCallback(() => {
+    setImportMocksModalOpen(false);
+    nav.setOverlayOpen('modal-import-mocks', false);
+  }, [nav]);
+
+  const openWebAppsModal = useCallback(
+    (tab: 'install' | 'list') => {
+      nav.setOverlayOpen('modal-webapps', true);
+      setWebAppsModalTab(tab);
+    },
+    [nav],
+  );
+
+  const closeWebAppsModal = useCallback(() => {
+    setWebAppsModalTab(null);
+    nav.setOverlayOpen('modal-webapps', false);
+  }, [nav]);
+
+  const openRemoteModal = useCallback(() => {
+    nav.setOverlayOpen('modal-remote', true);
+    setRemoteModalOpen(true);
+  }, [nav]);
+
+  const closeRemoteModal = useCallback(() => {
+    setRemoteModalOpen(false);
+    nav.setOverlayOpen('modal-remote', false);
+  }, [nav]);
+
+  // Action handlers
+  const handleAddPresetViewport = useCallback(
+    async (preset: Exclude<ViewportPresetId, 'custom'>) => {
+      const currentUrl = nav.activeViewport?.url || undefined;
+      await nav.createViewport({
+        preset,
+        initialUrl: currentUrl,
+      });
+    },
+    [nav],
+  );
+
+  const handleSaveCustomOrEditedViewport = useCallback(
+    async (input: CreateViewportInput, editingViewportId?: string) => {
+      if (editingViewportId) {
+        const updated = await nav.updateViewportPreset(editingViewportId, input);
+        if (!updated) throw new Error('Falha ao atualizar tela');
+      } else {
+        const created = await nav.createViewport(input);
+        if (!created) throw new Error('Falha ao criar tela customizada');
+      }
+    },
+    [nav],
+  );
+
+  const handleResizeViewport = useCallback(
+    async (vp: ViewportState, width: number, height: number) => {
+      await nav.updateViewportPreset(vp.id, {
+        preset: vp.preset,
+        label: vp.label,
+        width,
+        height,
+        deviceScaleFactor: vp.deviceScaleFactor,
+        mobile: vp.mobile,
+        hasTouch: vp.hasTouch,
+        // Preserve native Chromium Desktop UA when molding a Desktop container
+        userAgent: vp.preset === 'desktop' ? undefined : vp.userAgent,
+        fluidMode: false,
+      });
+    },
+    [nav],
+  );
+
+  const handleCreateProfile = useCallback(
+    async (input: CreateProfileInput, activateImmediately: boolean) => {
+      const created = await nav.createProfile(input);
+      if (!created) {
+        throw new Error('Não foi possível criar o perfil');
+      }
+      if (activateImmediately) {
+        await nav.switchProfile(created.id);
+      }
+    },
+    [nav],
+  );
+
+  const handleSaveMockRule = useCallback(
+    async (input: CreateMockRuleInput, editingId?: string) => {
+      if (editingId) {
+        await nav.updateMockRule({ id: editingId, patch: input });
+      } else {
+        await nav.addMockRule(input);
+      }
+    },
+    [nav],
+  );
+
+  const handleToggleBookmark = useCallback(
+    async (url: string, title?: string) => {
+      const normalized = url.replace(/\/$/, '');
+      const existing = nav.bookmarks.find(
+        (b) => b.url.replace(/\/$/, '') === normalized,
+      );
+      if (existing) {
+        await nav.removeBookmark(existing.id);
+      } else {
+        let label = title?.trim() || url;
+        try {
+          const parsed = new URL(url);
+          if (!title || title === 'Nova Aba') {
+            label = parsed.host + (parsed.pathname === '/' ? '' : parsed.pathname);
+          }
+        } catch {
+          // Keep label
+        }
+        await nav.addBookmark({
+          label: label.slice(0, 64),
+          url,
+        });
+      }
+    },
+    [nav],
+  );
+
+  const handleInspectSecurity = useCallback((viewportId: string) => {
+    setSecurityFocusViewportId(viewportId);
+    setInspectorTab('security');
+    setInspectorOpen(true);
+  }, []);
+
+  const currentInspectorSize =
+    inspectorDock === 'bottom'
+      ? Math.min(
+          inspectorBottomSize,
+          Math.max(180, Math.floor(winSize.height * 0.36)),
+        )
+      : Math.min(
+          inspectorRightSize,
+          Math.max(340, Math.floor(winSize.width * 0.42)),
+        );
+
+  const handleInspectorSizeChange = useCallback(
+    (nextSize: number) => {
+      if (inspectorDock === 'bottom') {
+        setInspectorBottomSize(nextSize);
+      } else {
+        setInspectorRightSize(nextSize);
+      }
+    },
+    [inspectorDock],
+  );
+
+  const activeMockCount = nav.mockRules.filter((r) => r.enabled).length;
+  const consoleErrorCount = useMemo(
+    () =>
+      nav.consoleEntries.filter(
+        (c) => c.level === 'error' || c.level === 'exception',
+      ).length,
+    [nav.consoleEntries],
+  );
+
+  const handleCreateTab = useCallback(() => {
+    setFocusUrlTrigger((n) => n + 1);
+    void nav.createTab();
+  }, [nav]);
+
+  const layoutVersion = `${nav.activeTabId ?? ''}-${inspectorOpen}-${inspectorDock}-${currentInspectorSize}-${Boolean(nav.notice)}-${nav.isElectronBridge}-${stageZoom}-${chromeCollapsed}`;
+
+  return (
+    <OverlayProvider onOverlayChange={nav.setOverlayOpen}>
+      <div className="flex h-screen w-screen flex-col overflow-hidden bg-canvas text-ink">
+        {/* Smoothly Collapsible Top Chrome (TabBar + TopBar) */}
+        <div
+          data-chrome-shell="true"
+          data-chrome-collapsed={chromeCollapsed ? 'true' : 'false'}
+          className={`chrome-collapse-shell shrink-0 ${
+            chromeCollapsed ? 'is-collapsed' : ''
+          } ${chromeAnimating ? 'is-animating' : ''}`}
+        >
+          <div className="chrome-collapse-inner">
+            {/* Integrated Frameless Titlebar + Tab Strip */}
+            <TabBar
+              tabs={nav.tabs}
+              activeTabId={nav.activeTabId}
+              profiles={nav.profiles}
+              windowState={nav.windowState}
+              preferences={nav.preferences}
+              installedAppsCount={nav.installedApps.length}
+              remoteOnline={
+                remote.remoteState.hostEnabled && remote.relayStatus === 'online'
+              }
+              remoteActiveSessions={remote.remoteState.activeSessionsCount}
+              appVersion={nav.appVersions.app}
+              onSelectTab={(tabId) => void nav.switchTab(tabId)}
+              onCreateTab={handleCreateTab}
+              onCloseTab={(tabId) => void nav.closeTab(tabId)}
+              onDuplicateTab={(tabId) => void nav.duplicateTab(tabId)}
+              onMinimizeWindow={nav.minimizeWindow}
+              onToggleMaximizeWindow={nav.toggleMaximizeWindow}
+              onCloseWindow={nav.closeWindow}
+              onUpdatePreferences={(patch) => void nav.updatePreferences(patch)}
+              onReplaySplash={() => void nav.replaySplash()}
+              onOpenWebApps={() =>
+                openWebAppsModal(
+                  nav.activeViewport?.url
+                    ? 'install'
+                    : nav.installedApps.length > 0
+                      ? 'list'
+                      : 'install',
+                )
+              }
+              onOpenRemoteAccess={openRemoteModal}
+              onOverlayChange={nav.setOverlayOpen}
+            />
+
+            {/* Top Navigation & Control Bar */}
+            <TopBar
+              activeViewport={nav.activeViewport}
+              viewports={nav.viewports}
+              profiles={nav.profiles}
+              activeProfile={nav.activeProfile}
+              bookmarks={nav.bookmarks}
+              installedApps={nav.installedApps}
+              searchEngine={nav.searchEngine}
+              history={nav.history}
+              downloads={nav.downloads}
+              syncNavigation={nav.syncNavigation}
+              syncScroll={nav.syncScroll}
+              inspectorOpen={inspectorOpen}
+              inspectorDock={inspectorDock}
+              networkCount={nav.networkEntries.length}
+              activeMockCount={activeMockCount}
+              consoleErrorCount={consoleErrorCount}
+              focusUrlTrigger={focusUrlTrigger}
+              onNavigate={(url) => void nav.navigate(url)}
+              onGoBack={() => void nav.goBack()}
+              onGoForward={() => void nav.goForward()}
+              onReload={() => void nav.reload()}
+              onStop={() => void nav.stop()}
+              onAddPresetViewport={(preset) =>
+                void handleAddPresetViewport(preset)
+              }
+              onOpenCustomViewport={openCustomViewportModal}
+              onToggleSync={() => void nav.toggleSyncNavigation()}
+              onToggleSyncScroll={() => void nav.toggleSyncScroll()}
+              onToggleBookmark={(url, title) =>
+                void handleToggleBookmark(url, title)
+              }
+              onOpenInstallApp={(tab) => openWebAppsModal(tab)}
+              onLaunchWebApp={(appId) => void nav.launchWebApp(appId)}
+              onChangeSearchEngine={(eng) => void nav.setSearchEngine(eng)}
+              onGetOmniboxSuggestions={nav.getOmniboxSuggestions}
+              onRefreshHistory={(pid) => void nav.refreshHistory(pid)}
+              onClearHistory={(pid) => void nav.clearHistory(pid)}
+              onRemoveHistoryItem={(id) => void nav.removeHistoryItem(id)}
+              onCancelDownload={(id) => void nav.cancelDownload(id)}
+              onShowDownloadInFolder={(id) => void nav.showDownloadInFolder(id)}
+              onClearDownloads={() => void nav.clearDownloads()}
+              onSwitchProfile={(id) => void nav.switchProfile(id)}
+              onOpenNewProfile={openNewProfileModal}
+              onToggleInspector={() => setInspectorOpen((prev) => !prev)}
+              onToggleInspectorDock={() =>
+                setInspectorDock((prev) =>
+                  prev === 'bottom' ? 'right' : 'bottom',
+                )
+              }
+              onOverlayChange={nav.setOverlayOpen}
+            />
+          </div>
+        </div>
+
+        {/* Discreet Arrow Handle Between Top Menu and Site Stage (never covered by WebContentsView) */}
+        <div
+          onDoubleClick={chromeCollapsed ? nav.toggleMaximizeWindow : undefined}
+          className={`relative z-20 flex h-3.5 shrink-0 items-center justify-center border-b border-line/70 bg-canvas select-none transition-colors ${
+            chromeCollapsed ? 'app-drag-region hover:bg-surface' : ''
+          }`}
+        >
+          <button
+            type="button"
+            data-chrome-toggle="true"
+            aria-expanded={!chromeCollapsed}
+            aria-label={
+              chromeCollapsed
+                ? 'Mostrar menu superior'
+                : 'Recolher menu superior'
+            }
+            title={
+              chromeCollapsed
+                ? 'Mostrar menu superior (Ctrl+Shift+H)'
+                : 'Recolher menu superior para focar no site (Ctrl+Shift+H)'
+            }
+            onClick={() => setChromeCollapsedAnimated((prev) => !prev)}
+            className="app-no-drag group flex h-3.5 w-14 items-center justify-center rounded-b-md text-ink-subtle transition hover:bg-elevated hover:text-ink"
+          >
+            <ChevronUp
+              className={`h-3 w-3 transition-transform duration-200 ease-out ${
+                chromeCollapsed ? 'rotate-180' : 'rotate-0'
+              }`}
+            />
+          </button>
+        </div>
+
+        {/* Fallback notice when opened outside Electron (isolated check) */}
+        {!nav.isElectronBridge && (
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-3 py-1.5 text-[11px] text-warn">
+            <div className="flex items-center gap-2">
+              <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                <strong>Modo Preview Isolado:</strong> bridge{' '}
+                <code className="font-mono">window.naveasy</code> não detectado.
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Inline Alert / Blocked URL Banner */}
+        {nav.notice && (
+          <div
+            className={`flex shrink-0 items-center justify-between gap-3 border-b px-3 py-1.5 text-xs ${
+              nav.notice.kind === 'error'
+                ? 'border-err-border bg-err-bg text-err'
+                : nav.notice.kind === 'warn'
+                  ? 'border-warn-border bg-warn-bg text-warn'
+                  : nav.notice.kind === 'success'
+                    ? 'border-ok-border bg-ok-bg text-ok'
+                    : 'border-accent-border bg-accent-soft text-accent-text'
+            }`}
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              {nav.notice.kind === 'error' ? (
+                <AlertCircle className="h-4 w-4 shrink-0" />
+              ) : nav.notice.kind === 'success' ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+              ) : (
+                <Info className="h-4 w-4 shrink-0" />
+              )}
+              <span className="font-semibold">{nav.notice.title}</span>
+              {nav.notice.detail && (
+                <span className="truncate font-mono text-[11px] opacity-85">
+                  — {nav.notice.detail}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={nav.dismissNotice}
+              className="shrink-0 rounded p-0.5 opacity-80 transition hover:bg-elevated hover:opacity-100"
+              title="Fechar aviso"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Central Workspace: Multi-Viewport Stage + Collapsible Dockable Inspector */}
+        <main
+          className={`flex min-h-0 min-w-0 flex-1 overflow-hidden ${
+            inspectorDock === 'bottom' ? 'flex-col' : 'flex-row'
+          }`}
+        >
+          <ViewportStage
+            activeTabId={nav.activeTabId}
+            viewports={nav.viewports}
+            activeViewportId={nav.activeViewportId}
+            profiles={nav.profiles}
+            bookmarks={nav.bookmarks}
+            searchEngine={nav.searchEngine}
+            viewsSuspended={nav.viewsSuspended}
+            isElectronBridge={nav.isElectronBridge}
+            securityReports={nav.securityReports}
+            stageZoom={stageZoom}
+            networkCondition={nav.networkCondition}
+            cacheDisabled={nav.cacheDisabled}
+            chromeCollapsed={chromeCollapsed}
+            layoutVersion={layoutVersion}
+            onChangeStageZoom={setStageZoom}
+            onSelectViewport={(id) => void nav.setActiveViewport(id)}
+            onReloadViewport={(id) => void nav.reload(id)}
+            onStopViewport={(id) => void nav.stop(id)}
+            onGoBackViewport={(id) => void nav.goBack(id)}
+            onRotateViewport={(id) => void nav.rotateViewport(id)}
+            onEditViewport={openEditViewportModal}
+            onResizeViewport={(vp, width, height) =>
+              void handleResizeViewport(vp, width, height)
+            }
+            onSetViewportProfile={(vpId, profileId) =>
+              void nav.setViewportProfile(vpId, profileId)
+            }
+            onSetViewportFluidMode={(vpId, fluidMode) =>
+              void nav.setViewportFluidMode(vpId, fluidMode)
+            }
+            onCaptureScreenshot={(vpId, mode) =>
+              void nav.captureScreenshot(vpId, mode)
+            }
+            onToggleDevTools={(vp) => void nav.toggleDevTools(vp)}
+            onCloseViewport={(id) => void nav.closeViewport(id)}
+            onNavigateViewport={(url, vpId) => void nav.navigate(url, vpId)}
+            onChangeSearchEngine={(eng) => void nav.setSearchEngine(eng)}
+            onAddBookmark={nav.addBookmark}
+            onRemoveBookmark={(id) => void nav.removeBookmark(id)}
+            onInspectSecurity={handleInspectSecurity}
+            onBoundsChange={nav.updateViewportBounds}
+            onOverlayChange={nav.setOverlayOpen}
+          />
+
+          {inspectorOpen && (
+            <InspectorPanel
+              dock={inspectorDock}
+              size={currentInspectorSize}
+              activeTab={inspectorTab}
+              securityFocusViewportId={securityFocusViewportId}
+              viewports={nav.viewports}
+              activeViewportId={nav.activeViewportId}
+              profiles={nav.profiles}
+              activeProfileId={nav.activeProfileId}
+              networkEntries={nav.networkEntries}
+              consoleEntries={nav.consoleEntries}
+              networkCondition={nav.networkCondition}
+              cacheDisabled={nav.cacheDisabled}
+              securityReports={nav.securityReports}
+              mockRules={nav.mockRules}
+              onChangeTab={setInspectorTab}
+              onChangeSize={handleInspectorSizeChange}
+              onToggleDock={() =>
+                setInspectorDock((prev) =>
+                  prev === 'bottom' ? 'right' : 'bottom',
+                )
+              }
+              onClose={() => setInspectorOpen(false)}
+              onOverlayChange={nav.setOverlayOpen}
+              onClearNetwork={(vpId) => void nav.clearNetworkEntries(vpId)}
+              onSetNetworkConditions={(preset) =>
+                void nav.setNetworkConditions(preset)
+              }
+              onSetCacheDisabled={(disabled) =>
+                void nav.setCacheDisabled(disabled)
+              }
+              onExportHar={(vpId) => void nav.exportHar(vpId)}
+              onDecodeJwt={nav.decodeJwt}
+              onCreateMockFromEntry={openMockFromNetworkEntry}
+              onOpenReplayModal={openReplayModal}
+              onClearConsole={(vpId) => void nav.clearConsoleEntries(vpId)}
+              onReauditSecurity={nav.reauditViewport}
+              onExportSecurityReport={(vpId, fmt) =>
+                void nav.exportSecurityReport(vpId, fmt)
+              }
+              onOpenNewMockModal={openNewMockModal}
+              onOpenEditMockModal={openEditMockModal}
+              onOpenImportMocksModal={openImportMocksModal}
+              onExportMockRules={() => void nav.exportMockRulesJson()}
+              onToggleMockRule={(id, enabled) =>
+                void nav.toggleMockRule(id, enabled)
+              }
+              onMoveMockRule={(id, dir) => void nav.moveMockRule(id, dir)}
+              onRemoveMockRule={(id) => void nav.removeMockRule(id)}
+              onClearMockHits={() => void nav.clearMockHits()}
+              onApplyProfileProxy={nav.setProfileProxy}
+              onListCookies={nav.listCookies}
+              onSetCookie={nav.setCookie}
+              onRemoveCookie={nav.removeCookie}
+              onGetWebStorage={nav.getWebStorage}
+              onSetWebStorage={nav.setWebStorage}
+              onRemoveWebStorage={nav.removeWebStorage}
+              onClearWebStorage={nav.clearWebStorage}
+              onOpenNewProfileModal={openNewProfileModal}
+              onQuickCreateProfile={nav.createProfile}
+              onSwitchProfile={(id) => void nav.switchProfile(id)}
+              onClearProfileData={nav.clearProfileData}
+              onDeleteProfile={(id) => void nav.deleteProfile(id)}
+            />
+          )}
+        </main>
+
+        {/* Smoothly Collapsible Minimal Footer Status Strip */}
+        <div
+          className={`chrome-collapse-shell chrome-collapse-clip shrink-0 ${
+            chromeCollapsed ? 'is-collapsed' : ''
+          }`}
+        >
+          <div className="chrome-collapse-inner">
+            <footer className="flex h-6 shrink-0 items-center justify-between gap-3 border-t border-line bg-surface px-3 font-mono text-[10px] text-ink-muted select-none">
+              <div className="flex items-center gap-3 overflow-hidden">
+                <span className="truncate">
+                  Perfil:{' '}
+                  <strong className="font-medium text-ink-secondary">
+                    {nav.activeProfile?.name ?? 'Padrão'}
+                  </strong>
+                </span>
+                {nav.viewports.length > 1 && (
+                  <span>
+                    Telas:{' '}
+                    <strong className="font-medium text-ink-secondary">
+                      {nav.viewports.length}
+                    </strong>
+                  </span>
+                )}
+                {nav.activeProfile &&
+                  nav.activeProfile.proxy.mode !== 'direct' && (
+                    <span className="text-accent-text">
+                      Proxy: {nav.activeProfile.proxy.mode}
+                    </span>
+                  )}
+                {nav.lastMockHit && (
+                  <span className="hidden items-center gap-1 truncate text-warn md:inline-flex">
+                    <Zap className="h-2.5 w-2.5 shrink-0" />
+                    Mock: {nav.lastMockHit.ruleName} (
+                    {nav.lastMockHit.statusCode})
+                  </span>
+                )}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-3">
+                {remote.remoteState.hostEnabled && (
+                  <button
+                    type="button"
+                    onClick={
+                      remote.remoteState.activeSessionsCount > 0
+                        ? remote.kickAllIncomingSessions
+                        : openRemoteModal
+                    }
+                    className={`flex items-center gap-1.5 rounded px-1.5 py-0.5 transition ${
+                      remote.remoteState.activeSessionsCount > 0
+                        ? 'bg-warn-bg text-warn hover:opacity-90'
+                        : remote.relayStatus === 'online'
+                          ? 'text-ok hover:bg-elevated'
+                          : 'text-ink-muted hover:bg-elevated'
+                    }`}
+                    title={
+                      remote.remoteState.activeSessionsCount > 0
+                        ? 'Clique para encerrar imediatamente a sessão remota ativa'
+                        : 'Abrir configurações do NavEasy Remote'
+                    }
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        remote.remoteState.activeSessionsCount > 0
+                          ? 'bg-warn'
+                          : remote.relayStatus === 'online'
+                            ? 'bg-ok'
+                            : 'bg-ink-subtle'
+                      }`}
+                    />
+                    <span>
+                      {remote.remoteState.activeSessionsCount > 0
+                        ? `Remoto: ${remote.remoteState.activeSessionsCount} conectado · Encerrar`
+                        : remote.relayStatus === 'online'
+                          ? `Remoto Online (${remote.remoteState.formattedDeviceId})`
+                          : 'Remoto: conectando...'}
+                    </span>
+                  </button>
+                )}
+                <span>Chromium {nav.appVersions.chrome}</span>
+              </div>
+            </footer>
+          </div>
+        </div>
+
+        {/* Modals (native WebContentsViews are guaranteed suspended while any modal is open) */}
+        {newProfileModalOpen && (
+          <NewProfileModal
+            onClose={closeNewProfileModal}
+            onSubmit={handleCreateProfile}
+          />
+        )}
+
+        {customViewportModalOpen && (
+          <CustomViewportModal
+            defaultUrl={nav.activeViewport?.url || undefined}
+            editingViewport={editingViewport}
+            profiles={nav.profiles}
+            defaultProfileId={nav.activeProfileId}
+            onClose={closeCustomViewportModal}
+            onSubmit={handleSaveCustomOrEditedViewport}
+          />
+        )}
+
+        {mockModalOpen && (
+          <MockRuleModal
+            initialRule={editingMockRule}
+            prefill={prefillMockRule}
+            viewports={nav.viewports}
+            profiles={nav.profiles}
+            onClose={closeMockModal}
+            onSave={handleSaveMockRule}
+          />
+        )}
+
+        {replayEntry && (
+          <ReplayModal
+            entry={replayEntry}
+            profiles={nav.profiles}
+            onClose={closeReplayModal}
+            onReplay={nav.replayRequest}
+          />
+        )}
+
+        {importMocksModalOpen && (
+          <ImportMocksModal
+            onClose={closeImportMocksModal}
+            onImport={async (rawJson, mode) => {
+              await nav.importMockRulesJson(rawJson, mode);
+            }}
+          />
+        )}
+
+        {webAppsModalTab && (
+          <WebAppsModal
+            initialTab={webAppsModalTab}
+            activeViewport={nav.activeViewport}
+            profiles={nav.profiles}
+            activeProfileId={nav.activeProfileId}
+            installedApps={nav.installedApps}
+            onClose={closeWebAppsModal}
+            onInstall={nav.installWebApp}
+            onLaunch={nav.launchWebApp}
+            onUninstall={nav.uninstallWebApp}
+          />
+        )}
+
+        {remoteModalOpen && (
+          <RemoteAccessModal
+            remoteState={remote.remoteState}
+            relayStatus={remote.relayStatus}
+            relayError={remote.relayError}
+            viewerError={remote.viewerError}
+            onClearViewerError={remote.clearViewerError}
+            onClose={closeRemoteModal}
+            onUpdateConfig={remote.updateRemoteConfig}
+            onSavePeer={remote.saveRemotePeer}
+            onRemovePeer={remote.removeRemotePeer}
+            onToggleLocalRelay={remote.toggleLocalRelay}
+            onKickAllSessions={remote.kickAllIncomingSessions}
+            onConnectToPeer={remote.connectToPeer}
+          />
+        )}
+
+        {remote.viewerSession && (
+          <RemoteViewerOverlay
+            session={remote.viewerSession}
+            onDisconnect={() => remote.disconnectViewer()}
+            onSendControl={remote.sendViewerControl}
+            onSendCombo={remote.sendViewerCombo}
+          />
+        )}
+      </div>
+    </OverlayProvider>
+  );
+};

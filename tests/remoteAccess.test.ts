@@ -1,0 +1,351 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  computeChallengeHmacHex,
+  derivePasswordKeyHex,
+  formatDeviceId,
+  normalizeRelayHttpUrl,
+  RemoteManager,
+} from '../src/main/remoteManager';
+import {
+  codeToVirtualKey,
+  planDesktopPointerCommands,
+  Win32InputController,
+  type DesktopPointerState,
+} from '../src/main/win32Input';
+import {
+  validateRemoteConfigUpdate,
+  validateRemoteInputPayload,
+} from '../src/shared/ipc';
+// @ts-expect-error ESM zero-dep relay server
+import { createRelayServer } from '../remote-relay/server.mjs';
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'naveasy-remote-test-'));
+  tempDirs.push(d);
+  return d;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const d = tempDirs.pop();
+    if (d) {
+      try {
+        fs.rmSync(d, { recursive: true, force: true });
+      } catch {}
+    }
+  }
+});
+
+describe('NavEasy Remote — Auth, Input Mapping & Signaling Relay', () => {
+  it('enforces unattended personal password PBKDF2+HMAC auth, single-use nonce, and brute-force lockout', () => {
+    const dir = makeTempDir();
+    const mgr = new RemoteManager({
+      storagePath: path.join(dir, 'naveasy-remote.json'),
+      defaultDeviceName: 'Workstation-01',
+    });
+
+    // Cannot enable host without password
+    expect(() => mgr.updateConfig({ hostEnabled: true })).toThrow(/senha/i);
+
+    const state = mgr.updateConfig({
+      password: 'MyStrongPassword!2026',
+      hostEnabled: true,
+      relayUrl: 'https://relay.example.com/',
+    });
+    expect(state.hostEnabled).toBe(true);
+    expect(state.hasPassword).toBe(true);
+    expect(state.deviceId).toMatch(/^\d{9}$/);
+    expect(formatDeviceId(state.deviceId)).toMatch(/^\d{3} \d{3} \d{3}$/);
+    expect(state.relayUrl).toBe('https://relay.example.com');
+
+    // Valid challenge-response proof
+    const ch1 = mgr.createChallenge('rs-valid-1');
+    const derivedKey = derivePasswordKeyHex(
+      'MyStrongPassword!2026',
+      ch1.salt,
+      ch1.iterations,
+    );
+    const validProof = computeChallengeHmacHex(derivedKey, ch1.nonce);
+    const res1 = mgr.verifyChallenge('rs-valid-1', validProof);
+    expect(res1.ok).toBe(true);
+    expect(mgr.isSessionAuthorized('rs-valid-1')).toBe(true);
+
+    // Replay of same session/nonce must fail (single-use nonce!)
+    const replay = mgr.verifyChallenge('rs-valid-1', validProof);
+    expect(replay.ok).toBe(false);
+
+    // Wrong password fails and triggers lockout after 5 failures
+    for (let i = 0; i < 5; i += 1) {
+      const ch = mgr.createChallenge(`rs-bad-${i}`);
+      const badKey = derivePasswordKeyHex('wrong-pass', ch.salt, ch.iterations);
+      const badProof = computeChallengeHmacHex(badKey, ch.nonce);
+      const r = mgr.verifyChallenge(`rs-bad-${i}`, badProof);
+      expect(r.ok).toBe(false);
+    }
+    expect(() => mgr.createChallenge('rs-locked')).toThrow(/tentativas/i);
+
+    // Ending session revokes authorization immediately
+    mgr.endSession('rs-valid-1');
+    expect(mgr.isSessionAuthorized('rs-valid-1')).toBe(false);
+  });
+
+  it('maps DOM keyboard codes to Win32 virtual keys and validates IPC payloads', () => {
+    expect(codeToVirtualKey('KeyA')).toEqual({ vk: 65 });
+    expect(codeToVirtualKey('Enter')).toEqual({ vk: 0x0d });
+    expect(codeToVirtualKey('ArrowUp')).toEqual({ vk: 0x26, extended: true });
+    expect(codeToVirtualKey('MetaLeft')).toEqual({ vk: 0x5b, extended: true });
+    expect(codeToVirtualKey('F12')).toEqual({ vk: 0x7b });
+    expect(codeToVirtualKey('UnknownKey')).toBeNull();
+
+    expect(normalizeRelayHttpUrl('wss://foo.up.railway.app/ws')).toBe(
+      'https://foo.up.railway.app',
+    );
+
+    const cfgOk = validateRemoteConfigUpdate({
+      relayUrl: 'wss://foo.up.railway.app/ws',
+      hostEnabled: true,
+    });
+    expect(cfgOk.ok).toBe(true);
+
+    const cfgBad = validateRemoteConfigUpdate({
+      relayUrl: 'javascript:alert(1)',
+    });
+    expect(cfgBad.ok).toBe(false);
+
+    const inpOk = validateRemoteInputPayload({
+      sessionId: 'rs-1234abcd',
+      sourceId: 'screen:0:0',
+      event: { t: 'mm', x: 0.42, y: 0.77 },
+    });
+    expect(inpOk.ok).toBe(true);
+
+    const inpBad = validateRemoteInputPayload({
+      sessionId: 'rs-1234abcd',
+      sourceId: 'screen:0:0',
+      event: { t: 'combo', combo: 'rm-rf' },
+    });
+    expect(inpBad.ok).toBe(false);
+  });
+
+  it('relays Host + Controller WebSocket signaling end-to-end over zero-dependency RFC 6455 server', async () => {
+    const relay = createRelayServer();
+    const { port } = await relay.start(0, '127.0.0.1');
+
+    const openWs = (url: string) =>
+      new Promise<WebSocket>((resolve, reject) => {
+        const ws = new WebSocket(url);
+        ws.addEventListener('open', () => resolve(ws));
+        ws.addEventListener('error', (e) => reject(e));
+      });
+
+    const nextJson = (ws: WebSocket) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        ws.addEventListener(
+          'message',
+          (ev) => resolve(JSON.parse(String(ev.data))),
+          { once: true },
+        );
+      });
+
+    try {
+      // Check /health HTTP endpoint
+      const healthRes = await fetch(`http://127.0.0.1:${port}/health`);
+      expect(healthRes.ok).toBe(true);
+      const health = (await healthRes.json()) as { ok: boolean };
+      expect(health.ok).toBe(true);
+
+      // Check web client HTML served at /
+      const htmlRes = await fetch(`http://127.0.0.1:${port}/`);
+      expect(htmlRes.ok).toBe(true);
+      expect(await htmlRes.text()).toContain('NavEasy Remote');
+
+      // Connect Host & register
+      const hostWs = await openWs(`ws://127.0.0.1:${port}/ws`);
+      const regPromise = nextJson(hostWs);
+      hostWs.send(
+        JSON.stringify({
+          type: 'host-register',
+          deviceId: '842917305',
+          hostName: 'Meu-PC',
+        }),
+      );
+      const regMsg = await regPromise;
+      expect(regMsg.type).toBe('host-registered');
+
+      // Connect Controller & pair with Host
+      const ctrlWs = await openWs(`ws://127.0.0.1:${port}/ws`);
+      const authReqPromise = nextJson(hostWs);
+      ctrlWs.send(
+        JSON.stringify({ type: 'controller-connect', deviceId: '842917305' }),
+      );
+      const authReq = await authReqPromise;
+      expect(authReq.type).toBe('auth-request');
+      const sessionId = String(authReq.sessionId);
+
+      // Relay auth-challenge Host -> Controller
+      const challengePromise = nextJson(ctrlWs);
+      hostWs.send(
+        JSON.stringify({
+          type: 'auth-challenge',
+          sessionId,
+          salt: 'abc',
+          iterations: 120000,
+          nonce: 'xyz',
+          hostName: 'Meu-PC',
+        }),
+      );
+      const challengeMsg = await challengePromise;
+      expect(challengeMsg.type).toBe('auth-challenge');
+      expect(challengeMsg.nonce).toBe('xyz');
+
+      // Relay large SDP offer (>126 bytes to test 16-bit extended WS frame length!)
+      const offerPromise = nextJson(ctrlWs);
+      const longSdp = 'v=0\r\n' + 'a=candidate:'.repeat(30);
+      hostWs.send(
+        JSON.stringify({
+          type: 'rtc-offer',
+          sessionId,
+          sdp: { type: 'offer', sdp: longSdp },
+        }),
+      );
+      const offerMsg = await offerPromise;
+      expect(offerMsg.type).toBe('rtc-offer');
+      expect((offerMsg.sdp as { sdp: string }).sdp).toBe(longSdp);
+
+      // Disconnecting controller notifies host with session-end
+      const endPromise = nextJson(hostWs);
+      ctrlWs.close();
+      const endMsg = await endPromise;
+      expect(endMsg.type).toBe('session-end');
+
+      hostWs.close();
+    } finally {
+      await relay.stop();
+    }
+  });
+
+  it('plans zero-fight Independent Cursor commands (hover ghost-only, atomic ID/IU click, IW PostMessage wheel) vs Direct mode', () => {
+    const display = {
+      sourceId: 'screen:0:0',
+      displayId: '1',
+      name: 'Monitor 1',
+      primary: true,
+      physX: 0,
+      physY: 0,
+      physWidth: 1920,
+      physHeight: 1080,
+      scaleFactor: 1,
+    };
+
+    const st: DesktopPointerState = {
+      lastPhysX: 0,
+      lastPhysY: 0,
+      heldButtons: new Set(),
+    };
+
+    // 1. Hover in Independent mode must NOT emit Win32 MoveAbs (zero host cursor fight!)
+    const hover = planDesktopPointerCommands(
+      { t: 'mm', x: 0.5, y: 0.5 },
+      display,
+      st,
+      true,
+    );
+    expect(hover.commands).toEqual([]);
+    expect(hover.ghostMove).toEqual({ x: 960, y: 540 });
+
+    // 2. Wheel in Independent mode emits IW (WindowFromPoint + PostMessage) at remote ghost pos
+    const wheel = planDesktopPointerCommands(
+      { t: 'wh', dx: 0, dy: 120 },
+      display,
+      st,
+      true,
+    );
+    expect(wheel.commands).toEqual(['IW|960|540|0|120']);
+
+    // 3. Mouse down emits atomic ID + triggers click ripple; drag move emits M; mouse up emits IU
+    const down = planDesktopPointerCommands(
+      { t: 'md', b: 0, x: 0.25, y: 0.25 },
+      display,
+      st,
+      true,
+    );
+    expect(down.commands).toEqual(['ID|480|270|0']);
+    expect(down.ghostClick).toBe(true);
+    expect(st.heldButtons.has(0)).toBe(true);
+
+    const drag = planDesktopPointerCommands(
+      { t: 'mm', x: 0.3, y: 0.3 },
+      display,
+      st,
+      true,
+    );
+    expect(drag.commands).toEqual(['M|576|324']);
+    expect(drag.ghostMove).toEqual({ x: 576, y: 324 });
+
+    const up = planDesktopPointerCommands(
+      { t: 'mu', b: 0, x: 0.3, y: 0.3 },
+      display,
+      st,
+      true,
+    );
+    expect(up.commands).toEqual(['IU|576|324|0']);
+    expect(st.heldButtons.size).toBe(0);
+
+    // 4. Direct mode emits direct Win32 M / D / U / W
+    const directMove = planDesktopPointerCommands(
+      { t: 'mm', x: 0.5, y: 0.5 },
+      display,
+      st,
+      false,
+    );
+    expect(directMove.commands).toEqual(['M|960|540']);
+    expect(directMove.ghostMove).toBeUndefined();
+  });
+
+  it('persists independentCursor toggle (default true) and compiles Win32 helper cleanly', async () => {
+    const dir = makeTempDir();
+    const storagePath = path.join(dir, 'naveasy-remote.json');
+    const mgr1 = new RemoteManager({ storagePath });
+    expect(mgr1.getPublicState().independentCursor).toBe(true);
+    expect(mgr1.isIndependentCursorEnabled()).toBe(true);
+
+    const validated = validateRemoteConfigUpdate({ independentCursor: false });
+    expect(validated.ok).toBe(true);
+
+    mgr1.updateConfig({ independentCursor: false });
+    expect(mgr1.getPublicState().independentCursor).toBe(false);
+
+    // Reload from disk to verify persistence
+    const mgr2 = new RemoteManager({ storagePath });
+    expect(mgr2.getPublicState().independentCursor).toBe(false);
+
+    if (process.platform === 'win32') {
+      const ctrl = new Win32InputController();
+      expect(ctrl.ensureStarted()).toBe(true);
+      // Wait briefly for C# Add-Type compilation to emit READY without throwing
+      const ready = await new Promise<boolean>((resolve) => {
+        const proc = (ctrl as unknown as { proc?: { stdout?: NodeJS.ReadableStream } }).proc;
+        if (!proc?.stdout) {
+          resolve(false);
+          return;
+        }
+        let buf = '';
+        const timer = setTimeout(() => resolve(false), 12000);
+        proc.stdout.on('data', (chunk: Buffer) => {
+          buf += chunk.toString('utf8');
+          if (buf.includes('READY')) {
+            clearTimeout(timer);
+            resolve(true);
+          }
+        });
+      });
+      ctrl.dispose();
+      expect(ready).toBe(true);
+    }
+  }, 15000);
+});

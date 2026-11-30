@@ -1,0 +1,981 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+    />
+    <title>NavEasy Remote</title>
+    <style>
+      :root {
+        --bg-canvas: #111317;
+        --bg-surface: #181b20;
+        --bg-elevated: #21252d;
+        --border: #2b303a;
+        --border-strong: #39404d;
+        --ink: #eff2f6;
+        --ink-muted: #8b94a3;
+        --accent: #4b8bf5;
+        --accent-hover: #3b7be5;
+        --accent-soft: rgba(75, 139, 245, 0.14);
+        --ok: #34d399;
+        --err: #f87171;
+        --err-bg: rgba(248, 113, 113, 0.12);
+      }
+
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+
+      html,
+      body {
+        height: 100%;
+        width: 100%;
+        background: var(--bg-canvas);
+        color: var(--ink);
+        font-family:
+          'Inter',
+          -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          Roboto,
+          sans-serif;
+        overflow: hidden;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      /* Login Screen */
+      #login-view {
+        height: 100%;
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+      }
+
+      .card {
+        width: 100%;
+        max-width: 400px;
+        background: var(--bg-surface);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 28px 24px;
+        box-shadow: 0 20px 54px rgba(0, 0, 0, 0.45);
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 20px;
+      }
+
+      .brand-mark {
+        width: 36px;
+        height: 36px;
+        border-radius: 10px;
+        background: var(--accent);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: #fff;
+        font-weight: 700;
+        font-size: 18px;
+        letter-spacing: -0.02em;
+      }
+
+      .brand h1 {
+        font-size: 17px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+      }
+
+      .brand p {
+        font-size: 12px;
+        color: var(--ink-muted);
+        margin-top: 2px;
+      }
+
+      label {
+        display: block;
+        margin-bottom: 14px;
+      }
+
+      label span {
+        display: block;
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--ink-muted);
+        margin-bottom: 6px;
+      }
+
+      input[type='text'],
+      input[type='password'] {
+        width: 100%;
+        background: var(--bg-canvas);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 10px 12px;
+        color: var(--ink);
+        font-size: 14px;
+        outline: none;
+        transition: border-color 140ms ease;
+      }
+
+      input.mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        letter-spacing: 0.06em;
+      }
+
+      input:focus {
+        border-color: var(--accent);
+      }
+
+      button.primary {
+        width: 100%;
+        background: var(--accent);
+        color: #fff;
+        border: none;
+        border-radius: 10px;
+        padding: 11px 16px;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 140ms ease, opacity 140ms ease;
+        margin-top: 4px;
+      }
+
+      button.primary:hover {
+        background: var(--accent-hover);
+      }
+
+      button.primary:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+      }
+
+      .status-box {
+        margin-top: 14px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        font-size: 12px;
+        line-height: 1.45;
+        display: none;
+      }
+
+      .status-box.show {
+        display: block;
+      }
+
+      .status-box.info {
+        background: var(--accent-soft);
+        border: 1px solid rgba(75, 139, 245, 0.3);
+        color: #93c5fd;
+      }
+
+      .status-box.error {
+        background: var(--err-bg);
+        border: 1px solid rgba(248, 113, 113, 0.35);
+        color: var(--err);
+      }
+
+      .hint {
+        margin-top: 16px;
+        font-size: 11px;
+        color: var(--ink-muted);
+        text-align: center;
+        line-height: 1.4;
+      }
+
+      /* Active Remote Session View */
+      #session-view {
+        display: none;
+        height: 100%;
+        width: 100%;
+        flex-direction: column;
+        background: #0a0c0f;
+      }
+
+      #session-view.active {
+        display: flex;
+      }
+
+      .toolbar {
+        height: 42px;
+        flex-shrink: 0;
+        background: var(--bg-surface);
+        border-bottom: 1px solid var(--border);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 0 10px;
+        overflow-x: auto;
+        user-select: none;
+      }
+
+      .toolbar-group {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 11px;
+        color: var(--ink);
+        background: var(--bg-canvas);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 4px 9px;
+      }
+
+      .dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        background: var(--ok);
+      }
+
+      .tb-btn,
+      .tb-select {
+        height: 28px;
+        border-radius: 7px;
+        border: 1px solid var(--border);
+        background: var(--bg-canvas);
+        color: var(--ink);
+        font-size: 11px;
+        font-weight: 500;
+        padding: 0 9px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+
+      .tb-btn:hover {
+        background: var(--bg-elevated);
+        border-color: var(--border-strong);
+      }
+
+      .tb-btn.danger {
+        border-color: rgba(248, 113, 113, 0.35);
+        background: var(--err-bg);
+        color: var(--err);
+      }
+
+      .tb-btn.active {
+        border-color: rgba(75, 139, 245, 0.55);
+        background: var(--accent-soft);
+        color: #93c5fd;
+      }
+
+      #parallel-bar {
+        display: none;
+        height: 36px;
+        flex-shrink: 0;
+        background: var(--bg-canvas);
+        border-bottom: 1px solid var(--border);
+        padding: 0 10px;
+        align-items: center;
+        gap: 6px;
+      }
+
+      #parallel-bar.open {
+        display: flex;
+      }
+
+      #parallel-bar input {
+        flex: 1;
+        height: 24px;
+        padding: 0 9px;
+        font-size: 11px;
+        border-radius: 6px;
+      }
+
+      .stage {
+        position: relative;
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+        touch-action: none;
+        outline: none;
+      }
+
+      video#remote-video {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        background: #000;
+        cursor: default;
+        user-select: none;
+        -webkit-user-drag: none;
+      }
+
+      /* Mobile / Quick Text Input Bar */
+      #text-drawer {
+        display: none;
+        background: var(--bg-surface);
+        border-top: 1px solid var(--border);
+        padding: 8px 10px;
+        gap: 8px;
+        align-items: center;
+      }
+
+      #text-drawer.open {
+        display: flex;
+      }
+
+      #text-drawer input {
+        flex: 1;
+        padding: 7px 10px;
+        font-size: 13px;
+      }
+    </style>
+  </head>
+  <body>
+    <main id="login-view">
+      <form class="card" id="connect-form">
+        <div class="brand">
+          <div class="brand-mark">N</div>
+          <div>
+            <h1>NavEasy Remote</h1>
+            <p>Acesso remoto pessoal criptografado (WebRTC)</p>
+          </div>
+        </div>
+
+        <label>
+          <span>ID do computador</span>
+          <input
+            type="text"
+            id="device-id"
+            class="mono"
+            placeholder="000 000 000"
+            autocomplete="off"
+            inputmode="numeric"
+            required
+          />
+        </label>
+
+        <label>
+          <span>Senha pessoal de acesso</span>
+          <input
+            type="password"
+            id="access-password"
+            placeholder="Digite sua senha pessoal"
+            autocomplete="current-password"
+            required
+          />
+        </label>
+
+        <button type="submit" class="primary" id="connect-btn">
+          Conectar ao PC
+        </button>
+
+        <div id="status-box" class="status-box"></div>
+
+        <p class="hint">
+          Acesso direto sem aprovação na tela · Vídeo e comandos criptografados
+          ponta a ponta.
+        </p>
+      </form>
+    </main>
+
+    <section id="session-view">
+      <div class="toolbar">
+        <div class="toolbar-group">
+          <span class="pill">
+            <span class="dot"></span>
+            <strong id="host-title">PC Remoto</strong>
+          </span>
+          <select id="display-select" class="tb-select" title="Trocar monitor ou modo paralelo"></select>
+          <button type="button" class="tb-btn" id="btn-refresh-displays" title="Atualizar monitores, abas e apps">↻</button>
+          <button type="button" class="tb-btn active" id="btn-cursor-mode" title="Alternar entre 2º Mouse Independente e Mouse Direto">2º Mouse</button>
+        </div>
+
+        <div class="toolbar-group">
+          <button type="button" class="tb-btn" data-key-combo="win">Win</button>
+          <button type="button" class="tb-btn" data-key-combo="ctrl+c">Ctrl+C</button>
+          <button type="button" class="tb-btn" data-key-combo="ctrl+v">Ctrl+V</button>
+          <button type="button" class="tb-btn" data-key-combo="alt+tab">Alt+Tab</button>
+          <button type="button" class="tb-btn" id="btn-text-drawer">Digitar / Colar</button>
+          <button type="button" class="tb-btn" id="btn-fullscreen">Tela cheia</button>
+          <button type="button" class="tb-btn danger" id="btn-disconnect">Encerrar</button>
+        </div>
+      </div>
+
+      <form id="parallel-bar">
+        <button type="button" class="tb-btn" id="btn-p-back" title="Voltar">←</button>
+        <button type="button" class="tb-btn" id="btn-p-fwd" title="Avançar">→</button>
+        <button type="button" class="tb-btn" id="btn-p-reload" title="Recarregar">↻</button>
+        <input type="text" id="parallel-url-input" class="mono" placeholder="Digite uma URL ou pesquisa (Modo Paralelo sem atrapalhar o PC)..." />
+        <button type="submit" class="tb-btn active">Ir</button>
+      </form>
+
+      <div id="stage" class="stage" tabindex="0">
+        <video id="remote-video" autoplay playsinline muted></video>
+      </div>
+
+      <div id="text-drawer">
+        <input
+          type="text"
+          id="remote-text-input"
+          placeholder="Digite texto ou cole aqui para enviar ao PC..."
+        />
+        <button type="button" class="tb-btn" id="btn-send-text">Digitar no PC</button>
+        <button type="button" class="tb-btn" id="btn-push-clip">Enviar p/ Ctrl+V</button>
+      </div>
+    </section>
+
+    <script>
+      (() => {
+        const loginView = document.getElementById('login-view');
+        const sessionView = document.getElementById('session-view');
+        const form = document.getElementById('connect-form');
+        const deviceIdInput = document.getElementById('device-id');
+        const passwordInput = document.getElementById('access-password');
+        const connectBtn = document.getElementById('connect-btn');
+        const statusBox = document.getElementById('status-box');
+        const hostTitleEl = document.getElementById('host-title');
+        const displaySelect = document.getElementById('display-select');
+        const btnRefreshDisplays = document.getElementById('btn-refresh-displays');
+        const btnCursorMode = document.getElementById('btn-cursor-mode');
+        const parallelBar = document.getElementById('parallel-bar');
+        const parallelUrlInput = document.getElementById('parallel-url-input');
+        const stageEl = document.getElementById('stage');
+        const videoEl = document.getElementById('remote-video');
+        const textDrawer = document.getElementById('text-drawer');
+        const remoteTextInput = document.getElementById('remote-text-input');
+        let currentSourceId = '';
+        let independentCursor = true;
+
+        function syncModeUi() {
+          const isParallel = String(currentSourceId || '').startsWith('parallel:');
+          parallelBar.classList.toggle('open', isParallel);
+          if (isParallel) {
+            btnCursorMode.textContent = '⚡ Paralelo';
+            btnCursorMode.classList.add('active');
+            btnCursorMode.disabled = true;
+          } else {
+            btnCursorMode.disabled = false;
+            btnCursorMode.textContent = independentCursor ? '2º Mouse Ativo' : 'Mouse Direto';
+            btnCursorMode.classList.toggle('active', independentCursor);
+          }
+        }
+
+        // Prefill ?id= from share link
+        const params = new URLSearchParams(window.location.search);
+        const prefillId = params.get('id');
+        if (prefillId) {
+          deviceIdInput.value = prefillId;
+        }
+
+        function setStatus(kind, message) {
+          statusBox.className = 'status-box show ' + kind;
+          statusBox.textContent = message;
+        }
+
+        function normalizeId(raw) {
+          return String(raw || '').replace(/[^a-z0-9]/gi, '').toLowerCase();
+        }
+
+        // Pure-JS SHA-256 / HMAC / PBKDF2 fallback for non-HTTPS LAN IPs where crypto.subtle is unavailable
+        function sha256Fallback(bytes) {
+          const K = [
+            0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+            0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+            0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+            0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+            0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+            0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+            0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+            0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2,
+          ];
+          const H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+          const len = bytes.length;
+          const totalLen = Math.ceil((len + 9) / 64) * 64;
+          const padded = new Uint8Array(totalLen);
+          padded.set(bytes);
+          padded[len] = 0x80;
+          const dv = new DataView(padded.buffer);
+          dv.setUint32(totalLen - 8, Math.floor((len * 8) / 0x100000000), false);
+          dv.setUint32(totalLen - 4, (len * 8) >>> 0, false);
+          const W = new Uint32Array(64);
+          for (let i = 0; i < totalLen; i += 64) {
+            for (let t = 0; t < 16; t++) W[t] = dv.getUint32(i + t * 4, false);
+            for (let t = 16; t < 64; t++) {
+              const s0 = ((W[t-15] >>> 7) | (W[t-15] << 25)) ^ ((W[t-15] >>> 18) | (W[t-15] << 14)) ^ (W[t-15] >>> 3);
+              const s1 = ((W[t-2] >>> 17) | (W[t-2] << 15)) ^ ((W[t-2] >>> 19) | (W[t-2] << 13)) ^ (W[t-2] >>> 10);
+              W[t] = (W[t-16] + s0 + W[t-7] + s1) >>> 0;
+            }
+            let [a,b,c,d,e,f,g,h] = H;
+            for (let t = 0; t < 64; t++) {
+              const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+              const ch = (e & f) ^ (~e & g);
+              const temp1 = (h + S1 + ch + K[t] + W[t]) >>> 0;
+              const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+              const maj = (a & b) ^ (a & c) ^ (b & c);
+              const temp2 = (S0 + maj) >>> 0;
+              h = g; g = f; f = e; e = (d + temp1) >>> 0;
+              d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+            }
+            H[0]=(H[0]+a)>>>0; H[1]=(H[1]+b)>>>0; H[2]=(H[2]+c)>>>0; H[3]=(H[3]+d)>>>0;
+            H[4]=(H[4]+e)>>>0; H[5]=(H[5]+f)>>>0; H[6]=(H[6]+g)>>>0; H[7]=(H[7]+h)>>>0;
+          }
+          const out = new Uint8Array(32);
+          const outDv = new DataView(out.buffer);
+          for (let i = 0; i < 8; i++) outDv.setUint32(i * 4, H[i], false);
+          return out;
+        }
+
+        function hmacSha256Fallback(keyBytes, msgBytes) {
+          const k = keyBytes.length > 64 ? sha256Fallback(keyBytes) : keyBytes;
+          const oPad = new Uint8Array(64 + 32);
+          const iPad = new Uint8Array(64 + msgBytes.length);
+          for (let i = 0; i < 64; i++) {
+            const kb = i < k.length ? k[i] : 0;
+            oPad[i] = kb ^ 0x5c;
+            iPad[i] = kb ^ 0x36;
+          }
+          iPad.set(msgBytes, 64);
+          oPad.set(sha256Fallback(iPad), 64);
+          return sha256Fallback(oPad);
+        }
+
+        function pbkdf2Fallback(passBytes, saltBytes, iterations) {
+          const saltBlock = new Uint8Array(saltBytes.length + 4);
+          saltBlock.set(saltBytes);
+          saltBlock[saltBytes.length + 3] = 1;
+          let u = hmacSha256Fallback(passBytes, saltBlock);
+          const t = new Uint8Array(u);
+          for (let i = 1; i < iterations; i++) {
+            u = hmacSha256Fallback(passBytes, u);
+            for (let j = 0; j < 32; j++) t[j] ^= u[j];
+          }
+          return t;
+        }
+
+        function toHex(bytes) {
+          return Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+        }
+
+        async function computeChallengeProof(password, salt, iterations, nonce) {
+          const enc = new TextEncoder();
+          const passBytes = enc.encode(password);
+          const saltBytes = enc.encode(salt);
+          const nonceBytes = enc.encode(nonce);
+
+          if (window.crypto && window.crypto.subtle) {
+            const baseKey = await crypto.subtle.importKey('raw', passBytes, 'PBKDF2', false, ['deriveBits']);
+            const derived = await crypto.subtle.deriveBits(
+              { name: 'PBKDF2', salt: saltBytes, iterations, hash: 'SHA-256' },
+              baseKey,
+              256,
+            );
+            const hmacKey = await crypto.subtle.importKey('raw', derived, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+            const sig = await crypto.subtle.sign('HMAC', hmacKey, nonceBytes);
+            return toHex(new Uint8Array(sig));
+          }
+
+          const derived = pbkdf2Fallback(passBytes, saltBytes, iterations);
+          const sig = hmacSha256Fallback(derived, nonceBytes);
+          return toHex(sig);
+        }
+
+        let ws = null;
+        let pc = null;
+        let dc = null;
+        let activeSessionId = null;
+        let lastMoveTs = 0;
+
+        function cleanupSession(returnToLogin = true, message = '') {
+          try { if (dc) dc.close(); } catch {}
+          try { if (pc) pc.close(); } catch {}
+          try { if (ws) ws.close(); } catch {}
+          dc = null;
+          pc = null;
+          ws = null;
+          activeSessionId = null;
+          videoEl.srcObject = null;
+          connectBtn.disabled = false;
+          connectBtn.textContent = 'Conectar ao PC';
+          if (returnToLogin) {
+            sessionView.classList.remove('active');
+            loginView.style.display = 'flex';
+            if (message) setStatus('error', message);
+          }
+        }
+
+        function sendControl(msg) {
+          if (dc && dc.readyState === 'open') {
+            try { dc.send(JSON.stringify(msg)); } catch {}
+          }
+        }
+
+        function mapPointerToNormalized(clientX, clientY) {
+          const rect = videoEl.getBoundingClientRect();
+          const vw = videoEl.videoWidth || rect.width;
+          const vh = videoEl.videoHeight || rect.height;
+          if (!vw || !vh || !rect.width || !rect.height) return null;
+
+          const videoAspect = vw / vh;
+          const boxAspect = rect.width / rect.height;
+          let renderW = rect.width;
+          let renderH = rect.height;
+          let offsetX = 0;
+          let offsetY = 0;
+
+          if (boxAspect > videoAspect) {
+            renderW = rect.height * videoAspect;
+            offsetX = (rect.width - renderW) / 2;
+          } else {
+            renderH = rect.width / videoAspect;
+            offsetY = (rect.height - renderH) / 2;
+          }
+
+          const nx = (clientX - rect.left - offsetX) / renderW;
+          const ny = (clientY - rect.top - offsetY) / renderH;
+          if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return null;
+          return { x: Number(nx.toFixed(4)), y: Number(ny.toFixed(4)) };
+        }
+
+        async function startConnection(deviceId, password) {
+          cleanupSession(false);
+          connectBtn.disabled = true;
+          connectBtn.textContent = 'Conectando...';
+          setStatus('info', 'Conectando ao servidor de sinalização...');
+
+          let iceServers = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
+          try {
+            const res = await fetch('/ice-config');
+            if (res.ok) {
+              const cfg = await res.json();
+              if (Array.isArray(cfg.iceServers) && cfg.iceServers.length > 0) {
+                iceServers = cfg.iceServers;
+              }
+            }
+          } catch {}
+
+          const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+          ws = new WebSocket(`${wsProto}//${window.location.host}/ws`);
+
+          ws.onopen = () => {
+            setStatus('info', 'Localizando computador...');
+            ws.send(JSON.stringify({ type: 'controller-connect', deviceId }));
+          };
+
+          ws.onmessage = async (ev) => {
+            let msg;
+            try { msg = JSON.parse(String(ev.data)); } catch { return; }
+
+            if (msg.type === 'error') {
+              cleanupSession(true, msg.message || 'Não foi possível conectar.');
+              return;
+            }
+
+            if (msg.type === 'auth-challenge') {
+              activeSessionId = msg.sessionId;
+              hostTitleEl.textContent = msg.hostName || deviceId;
+              setStatus('info', 'Verificando senha pessoal...');
+              try {
+                const proof = await computeChallengeProof(
+                  password,
+                  msg.salt,
+                  msg.iterations || 120000,
+                  msg.nonce,
+                );
+                ws.send(JSON.stringify({
+                  type: 'auth-response',
+                  sessionId: activeSessionId,
+                  proof,
+                }));
+              } catch (err) {
+                cleanupSession(true, 'Falha na autenticação criptográfica.');
+              }
+              return;
+            }
+
+            if (msg.type === 'auth-result') {
+              if (!msg.ok) {
+                cleanupSession(true, msg.error || 'Senha incorreta.');
+                return;
+              }
+              setStatus('info', 'Autenticado! Iniciando transmissão de tela...');
+              return;
+            }
+
+            if (msg.type === 'rtc-offer') {
+              pc = new RTCPeerConnection({ iceServers });
+
+              pc.onicecandidate = (e) => {
+                if (e.candidate && ws && ws.readyState === WebSocket.OPEN) {
+                  ws.send(JSON.stringify({
+                    type: 'rtc-ice',
+                    sessionId: activeSessionId,
+                    candidate: e.candidate,
+                  }));
+                }
+              };
+
+              pc.ontrack = (e) => {
+                if (e.streams && e.streams[0]) {
+                  videoEl.srcObject = e.streams[0];
+                  loginView.style.display = 'none';
+                  sessionView.classList.add('active');
+                  stageEl.focus();
+                }
+              };
+
+              pc.ondatachannel = (e) => {
+                dc = e.channel;
+                dc.onmessage = (dcEv) => {
+                  try {
+                    const data = JSON.parse(String(dcEv.data));
+                    if (data.type === 'displays' && Array.isArray(data.displays)) {
+                      displaySelect.innerHTML = '';
+                      currentSourceId = data.activeSourceId || '';
+                      if (typeof data.independentCursor === 'boolean') {
+                        independentCursor = data.independentCursor;
+                      }
+                      data.displays.forEach((d, idx) => {
+                        const opt = document.createElement('option');
+                        opt.value = d.sourceId;
+                        opt.textContent = d.name || `Monitor ${idx + 1}`;
+                        if (d.sourceId === data.activeSourceId) {
+                          opt.selected = true;
+                          if (d.url) parallelUrlInput.value = d.url;
+                        }
+                        displaySelect.appendChild(opt);
+                      });
+                      syncModeUi();
+                    } else if (data.type === 'cursor-mode' && typeof data.independent === 'boolean') {
+                      independentCursor = data.independent;
+                      syncModeUi();
+                    } else if (data.type === 'parallel-meta' && typeof data.url === 'string') {
+                      parallelUrlInput.value = data.url;
+                    }
+                  } catch {}
+                };
+              };
+
+              pc.onconnectionstatechange = () => {
+                if (pc && (pc.connectionState === 'failed' || pc.connectionState === 'disconnected')) {
+                  cleanupSession(true, 'Conexão encerrada pelo PC remoto.');
+                }
+              };
+
+              await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+              const answer = await pc.createAnswer();
+              await pc.setLocalDescription(answer);
+              ws.send(JSON.stringify({
+                type: 'rtc-answer',
+                sessionId: activeSessionId,
+                sdp: pc.localDescription,
+              }));
+              return;
+            }
+
+            if (msg.type === 'rtc-ice' && pc && msg.candidate) {
+              try { await pc.addIceCandidate(new RTCIceCandidate(msg.candidate)); } catch {}
+              return;
+            }
+
+            if (msg.type === 'session-end') {
+              cleanupSession(true, msg.reason || 'Sessão encerrada.');
+            }
+          };
+
+          ws.onerror = () => {
+            cleanupSession(true, 'Erro de conexão com o servidor relay.');
+          };
+          ws.onclose = () => {
+            if (sessionView.classList.contains('active')) {
+              cleanupSession(true, 'Conexão com o servidor encerrada.');
+            }
+          };
+        }
+
+        form.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const cleanId = normalizeId(deviceIdInput.value);
+          const pwd = passwordInput.value;
+          if (cleanId.length < 6) {
+            setStatus('error', 'Informe um ID de computador válido.');
+            return;
+          }
+          if (!pwd) {
+            setStatus('error', 'Informe a senha pessoal.');
+            return;
+          }
+          startConnection(cleanId, pwd);
+        });
+
+        // Mouse & Touch Control on Video
+        videoEl.addEventListener('contextmenu', (e) => e.preventDefault());
+
+        videoEl.addEventListener('mousemove', (e) => {
+          const now = performance.now();
+          if (now - lastMoveTs < 16) return;
+          lastMoveTs = now;
+          const pt = mapPointerToNormalized(e.clientX, e.clientY);
+          if (pt) sendControl({ t: 'mm', x: pt.x, y: pt.y });
+        });
+
+        videoEl.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          stageEl.focus();
+          const pt = mapPointerToNormalized(e.clientX, e.clientY);
+          if (pt) {
+            sendControl({ t: 'mm', x: pt.x, y: pt.y });
+            sendControl({ t: 'md', b: e.button, x: pt.x, y: pt.y });
+          }
+        });
+
+        window.addEventListener('mouseup', (e) => {
+          if (!sessionView.classList.contains('active')) return;
+          const pt = mapPointerToNormalized(e.clientX, e.clientY);
+          sendControl({ t: 'mu', b: e.button, x: pt ? pt.x : undefined, y: pt ? pt.y : undefined });
+        });
+
+        videoEl.addEventListener('wheel', (e) => {
+          e.preventDefault();
+          sendControl({ t: 'wh', dx: Math.round(e.deltaX), dy: Math.round(e.deltaY) });
+        }, { passive: false });
+
+        // Basic Mobile Touch -> Left Click / Drag
+        let touchDown = false;
+        videoEl.addEventListener('touchstart', (e) => {
+          if (e.touches.length !== 1) return;
+          e.preventDefault();
+          touchDown = true;
+          const t = e.touches[0];
+          const pt = mapPointerToNormalized(t.clientX, t.clientY);
+          if (pt) {
+            sendControl({ t: 'mm', x: pt.x, y: pt.y });
+            sendControl({ t: 'md', b: 0, x: pt.x, y: pt.y });
+          }
+        }, { passive: false });
+
+        videoEl.addEventListener('touchmove', (e) => {
+          if (!touchDown || e.touches.length !== 1) return;
+          e.preventDefault();
+          const t = e.touches[0];
+          const pt = mapPointerToNormalized(t.clientX, t.clientY);
+          if (pt) sendControl({ t: 'mm', x: pt.x, y: pt.y });
+        }, { passive: false });
+
+        videoEl.addEventListener('touchend', () => {
+          if (!touchDown) return;
+          touchDown = false;
+          sendControl({ t: 'mu', b: 0 });
+        });
+
+        // Keyboard Forwarding
+        stageEl.addEventListener('keydown', (e) => {
+          if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
+          e.preventDefault();
+          sendControl({ t: 'kd', code: e.code, key: e.key });
+        });
+
+        stageEl.addEventListener('keyup', (e) => {
+          if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
+          e.preventDefault();
+          sendControl({ t: 'ku', code: e.code, key: e.key });
+        });
+
+        // Toolbar Actions
+        displaySelect.addEventListener('change', () => {
+          currentSourceId = displaySelect.value;
+          syncModeUi();
+          sendControl({ t: 'display', sourceId: displaySelect.value });
+          stageEl.focus();
+        });
+
+        btnRefreshDisplays.addEventListener('click', () => {
+          sendControl({ t: 'refresh-displays' });
+        });
+
+        btnCursorMode.addEventListener('click', () => {
+          if (String(currentSourceId || '').startsWith('parallel:')) return;
+          independentCursor = !independentCursor;
+          syncModeUi();
+          sendControl({ t: 'cursor-mode', independent: independentCursor });
+          stageEl.focus();
+        });
+
+        parallelBar.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const u = parallelUrlInput.value.trim();
+          if (!u) return;
+          sendControl({ t: 'nav', action: 'url', url: u });
+          stageEl.focus();
+        });
+
+        document.getElementById('btn-p-back').addEventListener('click', () => {
+          sendControl({ t: 'nav', action: 'back' });
+          stageEl.focus();
+        });
+        document.getElementById('btn-p-fwd').addEventListener('click', () => {
+          sendControl({ t: 'nav', action: 'forward' });
+          stageEl.focus();
+        });
+        document.getElementById('btn-p-reload').addEventListener('click', () => {
+          sendControl({ t: 'nav', action: 'reload' });
+          stageEl.focus();
+        });
+
+        document.querySelectorAll('[data-key-combo]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const combo = btn.getAttribute('data-key-combo');
+            if (combo) sendControl({ t: 'combo', combo });
+            stageEl.focus();
+          });
+        });
+
+        document.getElementById('btn-text-drawer').addEventListener('click', () => {
+          textDrawer.classList.toggle('open');
+          if (textDrawer.classList.contains('open')) remoteTextInput.focus();
+        });
+
+        document.getElementById('btn-send-text').addEventListener('click', () => {
+          const s = remoteTextInput.value;
+          if (!s) return;
+          sendControl({ t: 'txt', s });
+          remoteTextInput.value = '';
+          stageEl.focus();
+        });
+
+        document.getElementById('btn-push-clip').addEventListener('click', () => {
+          const s = remoteTextInput.value;
+          if (!s) return;
+          sendControl({ t: 'clip-set', s });
+          remoteTextInput.value = '';
+          stageEl.focus();
+        });
+
+        document.getElementById('btn-fullscreen').addEventListener('click', () => {
+          if (!document.fullscreenElement) {
+            sessionView.requestFullscreen?.().catch(() => {});
+          } else {
+            document.exitFullscreen?.().catch(() => {});
+          }
+        });
+
+        document.getElementById('btn-disconnect').addEventListener('click', () => {
+          if (ws && ws.readyState === WebSocket.OPEN && activeSessionId) {
+            ws.send(JSON.stringify({ type: 'session-end', sessionId: activeSessionId }));
+          }
+          cleanupSession(true, 'Sessão encerrada.');
+        });
+      })();
+    </script>
+  </body>
+</html>

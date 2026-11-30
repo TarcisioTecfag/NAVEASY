@@ -1,0 +1,32 @@
+appId: com.tecfag.naveasy
+productName: NavEasy
+copyright: Copyright © 2026 NavEasy
+asar: true
+directories:
+  output: release
+files:
+  - out/**
+  - package.json
+  - "!src/**"
+  - "!tests/**"
+  - "!**/*.map"
+npmRebuild: false
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: "${productName}-${version}-${os}-${arch}.${ext}"
+mac:
+  category: public.app-category.developer-tools
+  target:
+    - dmg
+linux:
+  category: Development
+  target:
+    - AppImage
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true

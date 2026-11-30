@@ -1,0 +1,653 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AppWindow,
+  Copy,
+  CopyPlus,
+  Globe,
+  Loader2,
+  Minus,
+  Moon,
+  Play,
+  Plus,
+  Radio,
+  Square,
+  Sun,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import type {
+  AppPreferences,
+  BrowserTab,
+  Profile,
+  WindowState,
+} from '@shared/types';
+import { parseUrlSummary } from '../utils/format';
+import { BrandMark } from './BrandMark';
+
+export interface TabBarProps {
+  tabs: BrowserTab[];
+  activeTabId: string | null;
+  profiles: Profile[];
+  windowState: WindowState;
+  preferences: AppPreferences;
+  installedAppsCount: number;
+  remoteOnline: boolean;
+  remoteActiveSessions: number;
+  appVersion: string;
+  onSelectTab: (tabId: string) => void;
+  onCreateTab: () => void;
+  onCloseTab: (tabId: string) => void;
+  onDuplicateTab: (tabId: string) => void;
+  onMinimizeWindow: () => void;
+  onToggleMaximizeWindow: () => void;
+  onCloseWindow: () => void;
+  onUpdatePreferences: (patch: Partial<AppPreferences>) => void;
+  onReplaySplash: () => void;
+  onOpenWebApps: () => void;
+  onOpenRemoteAccess: () => void;
+  onOverlayChange: (overlayId: string, open: boolean) => void;
+}
+
+function isSafeHttpFavicon(favicon?: string | null): favicon is string {
+  if (!favicon) return false;
+  return /^https?:\/\//i.test(favicon.trim());
+}
+
+function deriveTabDisplayTitle(tab: BrowserTab): string {
+  const rawTitle = tab.title?.trim();
+  if (rawTitle && rawTitle !== 'Nova Aba') {
+    return rawTitle;
+  }
+  if (tab.url) {
+    const summary = parseUrlSummary(tab.url);
+    if (summary.host) return summary.host;
+    return tab.url;
+  }
+  return 'Nova Aba';
+}
+
+export const TabBar: React.FC<TabBarProps> = ({
+  tabs,
+  activeTabId,
+  profiles,
+  windowState,
+  preferences,
+  installedAppsCount,
+  remoteOnline,
+  remoteActiveSessions,
+  appVersion,
+  onSelectTab,
+  onCreateTab,
+  onCloseTab,
+  onDuplicateTab,
+  onMinimizeWindow,
+  onToggleMaximizeWindow,
+  onCloseWindow,
+  onUpdatePreferences,
+  onReplaySplash,
+  onOpenWebApps,
+  onOpenRemoteAccess,
+  onOverlayChange,
+}) => {
+  const [brokenFavicons, setBrokenFavicons] = useState<Set<string>>(new Set());
+  const [closingTabIds, setClosingTabIds] = useState<Set<string>>(new Set());
+  const [brandMenuOpen, setBrandMenuOpen] = useState(false);
+  const closeTimersRef = useRef<Map<string, number>>(new Map());
+  const tabsScrollRef = useRef<HTMLDivElement>(null);
+
+  const isLight = preferences.theme === 'light';
+
+  const setMenuOpen = useCallback(
+    (next: boolean) => {
+      setBrandMenuOpen(next);
+      onOverlayChange('brand-menu', next);
+    },
+    [onOverlayChange],
+  );
+
+  useEffect(() => {
+    if (!brandMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [brandMenuOpen, setMenuOpen]);
+
+  useEffect(() => {
+    return () => {
+      onOverlayChange('brand-menu', false);
+    };
+  }, [onOverlayChange]);
+
+  const profileMap = useMemo(() => {
+    const map = new Map<string, Profile>();
+    for (const p of profiles) {
+      map.set(p.id, p);
+    }
+    return map;
+  }, [profiles]);
+
+  useEffect(() => {
+    const liveIds = new Set(tabs.map((t) => t.id));
+    setClosingTabIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (liveIds.has(id)) {
+          next.add(id);
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [tabs]);
+
+  useEffect(() => {
+    return () => {
+      for (const timer of closeTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      closeTimersRef.current.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    const container = tabsScrollRef.current;
+    if (!container || !activeTabId) return;
+    const activeEl = container.querySelector(
+      `[data-tab-id="${CSS.escape(activeTabId)}"]`,
+    );
+    if (activeEl instanceof HTMLElement) {
+      activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }, [activeTabId, tabs.length]);
+
+  const markFaviconBroken = (url: string) => {
+    setBrokenFavicons((prev) => {
+      if (prev.has(url)) return prev;
+      const next = new Set(prev);
+      next.add(url);
+      return next;
+    });
+  };
+
+  const requestAnimatedClose = useCallback(
+    (tabId: string) => {
+      if (closingTabIds.has(tabId)) return;
+
+      if (tabs.length <= 1) {
+        onCloseTab(tabId);
+        return;
+      }
+
+      setClosingTabIds((prev) => {
+        const next = new Set(prev);
+        next.add(tabId);
+        return next;
+      });
+
+      const timer = window.setTimeout(() => {
+        closeTimersRef.current.delete(tabId);
+        onCloseTab(tabId);
+      }, 130);
+      closeTimersRef.current.set(tabId, timer);
+    },
+    [closingTabIds, tabs.length, onCloseTab],
+  );
+
+  return (
+    <nav
+      aria-label="Barra integrada de abas e janela"
+      className="app-drag-region flex h-10 shrink-0 items-center border-b border-line bg-canvas pl-2.5 pr-0 select-none"
+    >
+      {/* Left NavEasy brand mark menu */}
+      <div className="app-no-drag relative mr-2 shrink-0">
+        <button
+          type="button"
+          onClick={() => setMenuOpen(!brandMenuOpen)}
+          aria-expanded={brandMenuOpen}
+          aria-label="Menu NavEasy — Aparência e preferências"
+          data-brand-menu-trigger="true"
+          title="Menu NavEasy — Tema e inicialização"
+          className={`flex h-7 w-7 items-center justify-center rounded-lg transition active:scale-95 ${
+            brandMenuOpen ? 'ring-2 ring-accent/45' : 'hover:opacity-90'
+          }`}
+        >
+          <BrandMark size="md" />
+        </button>
+
+        {brandMenuOpen && (
+          <>
+            <div
+              className="fixed inset-0 z-40"
+              onClick={() => setMenuOpen(false)}
+            />
+            <div className="surface-popover absolute left-0 top-9 z-50 w-72 overflow-hidden rounded-xl border border-line-strong bg-surface">
+              {/* Header */}
+              <div className="flex items-center justify-between border-b border-line px-3.5 py-2.5">
+                <div className="flex items-center gap-2.5">
+                  <BrandMark size="sm" />
+                  <div>
+                    <div className="text-xs font-semibold tracking-tight text-ink">
+                      NavEasy
+                    </div>
+                    <div className="font-mono text-[10px] text-ink-muted">
+                      v{appVersion}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Quick Tools (Site as App + NavEasy Remote) */}
+              <div className="space-y-0.5 border-b border-line p-2">
+                <button
+                  type="button"
+                  data-brand-menu-action="webapps"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenWebApps();
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left transition hover:bg-elevated"
+                >
+                  <div className="flex items-center gap-2">
+                    <AppWindow className="h-3.5 w-3.5 text-accent-text" />
+                    <div>
+                      <div className="text-xs font-medium text-ink">
+                        Aplicativos Web
+                      </div>
+                      <div className="text-[10px] text-ink-muted">
+                        Instalar site como app &amp; Meus Apps
+                      </div>
+                    </div>
+                  </div>
+                  {installedAppsCount > 0 && (
+                    <span className="rounded bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent-text">
+                      {installedAppsCount}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  data-brand-menu-action="remote"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenRemoteAccess();
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left transition hover:bg-elevated"
+                >
+                  <div className="flex items-center gap-2">
+                    <Radio
+                      className={`h-3.5 w-3.5 ${
+                        remoteActiveSessions > 0
+                          ? 'text-warn'
+                          : remoteOnline
+                            ? 'text-ok'
+                            : 'text-ink-muted'
+                      }`}
+                    />
+                    <div>
+                      <div className="text-xs font-medium text-ink">
+                        Acesso Remoto
+                      </div>
+                      <div className="text-[10px] text-ink-muted">
+                        Controlar PC inteiro (sem supervisão)
+                      </div>
+                    </div>
+                  </div>
+                  {remoteActiveSessions > 0 ? (
+                    <span className="rounded bg-warn-bg px-1.5 py-0.5 font-mono text-[10px] font-semibold text-warn">
+                      {remoteActiveSessions} ativo
+                    </span>
+                  ) : remoteOnline ? (
+                    <span className="h-2 w-2 rounded-full bg-ok" title="Online" />
+                  ) : null}
+                </button>
+              </div>
+
+              {/* Theme Switcher (Theme B Dark / Theme D Light) */}
+              <div className="border-b border-line p-2.5">
+                <div className="mb-1.5 px-1 text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
+                  Aparência
+                </div>
+                <div className="grid grid-cols-2 gap-1 rounded-lg border border-line bg-canvas p-1">
+                  <button
+                    type="button"
+                    data-theme-option="dark"
+                    onClick={() => onUpdatePreferences({ theme: 'dark' })}
+                    className={`flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition ${
+                      !isLight
+                        ? 'bg-surface text-ink surface-card border border-line'
+                        : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    <Moon className="h-3.5 w-3.5" />
+                    Escuro
+                  </button>
+                  <button
+                    type="button"
+                    data-theme-option="light"
+                    onClick={() => onUpdatePreferences({ theme: 'light' })}
+                    className={`flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition ${
+                      isLight
+                        ? 'bg-surface text-ink surface-card border border-line'
+                        : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    <Sun className="h-3.5 w-3.5" />
+                    Claro
+                  </button>
+                </div>
+              </div>
+
+              {/* Startup Splash Settings */}
+              <div className="space-y-0.5 p-2">
+                <div className="mb-1 px-1.5 pt-0.5 text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
+                  Inicialização
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdatePreferences({
+                      splashEnabled: !preferences.splashEnabled,
+                    })
+                  }
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left transition hover:bg-elevated"
+                >
+                  <div>
+                    <div className="text-xs font-medium text-ink">
+                      Animação ao abrir
+                    </div>
+                    <div className="text-[10px] text-ink-muted">
+                      Exibir abertura do NavEasy
+                    </div>
+                  </div>
+                  <span
+                    className={`flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition ${
+                      preferences.splashEnabled ? 'bg-accent' : 'bg-line-strong'
+                    }`}
+                  >
+                    <span
+                      className={`h-3 w-3 rounded-full bg-white transition-transform ${
+                        preferences.splashEnabled
+                          ? 'translate-x-3'
+                          : 'translate-x-0'
+                      }`}
+                    />
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdatePreferences({
+                      splashSound: !preferences.splashSound,
+                    })
+                  }
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left transition hover:bg-elevated"
+                >
+                  <div className="flex items-center gap-2">
+                    {preferences.splashSound ? (
+                      <Volume2 className="h-3.5 w-3.5 text-ink-secondary" />
+                    ) : (
+                      <VolumeX className="h-3.5 w-3.5 text-ink-subtle" />
+                    )}
+                    <div>
+                      <div className="text-xs font-medium text-ink">
+                        Som de abertura
+                      </div>
+                      <div className="text-[10px] text-ink-muted">
+                        Acorde sutil ao iniciar
+                      </div>
+                    </div>
+                  </div>
+                  <span
+                    className={`flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition ${
+                      preferences.splashSound ? 'bg-accent' : 'bg-line-strong'
+                    }`}
+                  >
+                    <span
+                      className={`h-3 w-3 rounded-full bg-white transition-transform ${
+                        preferences.splashSound
+                          ? 'translate-x-3'
+                          : 'translate-x-0'
+                      }`}
+                    />
+                  </span>
+                </button>
+              </div>
+
+              <div className="border-t border-line p-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onReplaySplash();
+                  }}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-line bg-canvas px-3 py-1.5 text-xs font-medium text-ink-secondary transition hover:border-line-strong hover:bg-elevated hover:text-ink"
+                >
+                  <Play className="h-3 w-3 fill-current" />
+                  Rever animação agora
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Tabs Strip */}
+      <div
+        ref={tabsScrollRef}
+        className="tab-strip-scroll flex min-w-0 items-center gap-1 overflow-x-auto py-1"
+      >
+        {tabs.map((tab, index) => {
+          const isActive = tab.id === activeTabId;
+          const isClosing = closingTabIds.has(tab.id);
+          const profile = profileMap.get(tab.profileId);
+          const displayTitle = deriveTabDisplayTitle(tab);
+          const showFavicon =
+            !tab.isLoading &&
+            isSafeHttpFavicon(tab.favicon) &&
+            !brokenFavicons.has(tab.favicon);
+
+          return (
+            <div
+              key={tab.id}
+              data-tab-id={tab.id}
+              role="tab"
+              aria-selected={isActive}
+              tabIndex={0}
+              title={`${displayTitle}${tab.url ? `\n${tab.url}` : ''}${
+                profile ? `\nPerfil: ${profile.name} (${profile.partition})` : ''
+              }${index < 9 ? `\nAtalho: Ctrl+${index + 1}` : ''}`}
+              onClick={() => {
+                if (!isActive && !isClosing) onSelectTab(tab.id);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  if (!isActive && !isClosing) onSelectTab(tab.id);
+                }
+              }}
+              onMouseDown={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault();
+                }
+              }}
+              onAuxClick={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault();
+                  requestAnimatedClose(tab.id);
+                }
+              }}
+              className={`app-no-drag group relative flex h-[30px] max-w-[220px] min-w-[112px] shrink-0 cursor-pointer items-center gap-1.5 overflow-hidden rounded-lg border px-2.5 text-xs transition-colors duration-150 ${
+                isClosing ? 'tab-pill-closing' : 'tab-pill-enter'
+              } ${
+                isActive
+                  ? 'border-line bg-surface text-ink surface-card'
+                  : 'border-transparent bg-transparent text-ink-muted hover:bg-elevated/75 hover:text-ink'
+              }`}
+            >
+              {/* Favicon / Loading / Globe */}
+              <div className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                {tab.isLoading ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+                ) : showFavicon && tab.favicon ? (
+                  <img
+                    src={tab.favicon}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    onError={() => markFaviconBroken(tab.favicon!)}
+                    className="h-3.5 w-3.5 rounded-sm object-contain"
+                  />
+                ) : (
+                  <Globe className="h-3.5 w-3.5 text-ink-muted" />
+                )}
+              </div>
+
+              {/* Isolated profile indicator dot */}
+              {profile && (profile.kind === 'temp' || !profile.isDefault) && (
+                <span
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    profile.kind === 'temp' ? 'bg-warn-solid' : 'bg-ok-solid'
+                  }`}
+                  title={`Perfil: ${profile.name} (${profile.partition})`}
+                />
+              )}
+
+              {/* Title */}
+              <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium">
+                {displayTitle}
+              </span>
+
+              {/* Multi-viewport badge */}
+              {tab.viewportCount > 1 && (
+                <span
+                  className="shrink-0 rounded bg-accent-soft px-1 py-[1px] font-mono text-[9px] font-semibold text-accent-text"
+                  title={`${tab.viewportCount} telas abertas nesta aba`}
+                >
+                  {tab.viewportCount}×
+                </span>
+              )}
+
+              {/* Duplicate & Close */}
+              <div className="flex shrink-0 items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDuplicateTab(tab.id);
+                  }}
+                  title="Duplicar aba"
+                  className="hidden h-5 w-5 items-center justify-center rounded text-ink-muted transition hover:bg-elevated hover:text-ink group-hover:flex"
+                >
+                  <CopyPlus className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    requestAnimatedClose(tab.id);
+                  }}
+                  title="Fechar aba (Ctrl+W)"
+                  className={`flex h-5 w-5 items-center justify-center rounded transition hover:bg-err-bg hover:text-err ${
+                    isActive
+                      ? 'text-ink-muted'
+                      : 'text-ink-subtle opacity-70 group-hover:opacity-100'
+                  }`}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+          );
+        })}
+
+        {/* New Tab (+) button */}
+        <button
+          type="button"
+          onClick={onCreateTab}
+          title="Nova aba (Ctrl+T)"
+          aria-label="Nova aba"
+          data-tab-action="create"
+          className="app-no-drag ml-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-ink-muted transition hover:bg-elevated hover:text-ink active:scale-95"
+        >
+          <Plus className="h-4 w-4" />
+        </button>
+      </div>
+
+      {/* Draggable empty spacer */}
+      <div
+        onDoubleClick={onToggleMaximizeWindow}
+        className="app-drag-region h-full min-w-[48px] flex-1"
+      />
+
+      {/* Quick 1-click Dark / Light theme toggle */}
+      <button
+        type="button"
+        data-theme-toggle="true"
+        onClick={() =>
+          onUpdatePreferences({ theme: isLight ? 'dark' : 'light' })
+        }
+        title={
+          isLight
+            ? 'Mudar para tema escuro (Ardósia)'
+            : 'Mudar para tema claro (Papel)'
+        }
+        aria-label={isLight ? 'Ativar tema escuro' : 'Ativar tema claro'}
+        className="app-no-drag mr-1.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-ink-muted transition hover:bg-elevated hover:text-ink"
+      >
+        {isLight ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
+      </button>
+
+      {/* Frameless Window Controls */}
+      <div className="app-no-drag flex h-full shrink-0 items-stretch">
+        <button
+          type="button"
+          onClick={onMinimizeWindow}
+          title="Minimizar"
+          aria-label="Minimizar janela"
+          data-window-control="minimize"
+          className="flex h-full w-11 items-center justify-center text-ink-muted transition hover:bg-elevated hover:text-ink"
+        >
+          <Minus className="h-3.5 w-3.5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleMaximizeWindow}
+          title={windowState.isMaximized ? 'Restaurar' : 'Maximizar'}
+          aria-label={
+            windowState.isMaximized ? 'Restaurar janela' : 'Maximizar janela'
+          }
+          data-window-control="maximize"
+          className="flex h-full w-11 items-center justify-center text-ink-muted transition hover:bg-elevated hover:text-ink"
+        >
+          {windowState.isMaximized ? (
+            <Copy className="h-3 w-3 rotate-90" />
+          ) : (
+            <Square className="h-3 w-3" />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={onCloseWindow}
+          title="Fechar"
+          aria-label="Fechar janela"
+          data-window-control="close"
+          className="flex h-full w-11 items-center justify-center text-ink-muted transition hover:bg-err-solid hover:text-white"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+    </nav>
+  );
+};

@@ -1,0 +1,13 @@
+{
+  "name": "naveasy-remote-relay",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-dependency WebSocket signaling & web viewer server for NavEasy Remote (Railway ready).",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
